@@ -6,8 +6,50 @@ const riderSchema = new mongoose.Schema(
     userId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
-      unique: true
+      unique: true,
+      sparse: true
+    },
+    phoneNumber: {
+      type: String,
+      trim: true,
+      unique: true,
+      sparse: true
+    },
+    name: {
+      type: String,
+      trim: true
+    },
+    email: {
+      type: String,
+      trim: true,
+      lowercase: true
+    },
+    role: {
+      type: String,
+      enum: ['rider'],
+      default: 'rider'
+    },
+    isPhoneVerified: {
+      type: Boolean,
+      default: false
+    },
+    isProfileComplete: {
+      type: Boolean,
+      default: false
+    },
+    isActive: {
+      type: Boolean,
+      default: true
+    },
+    otp: {
+      type: new mongoose.Schema(
+        {
+          code: String,
+          expiresAt: Date
+        },
+        { _id: false }
+      ),
+      select: false
     },
     
     // ==================== PERSONAL DETAILS ====================

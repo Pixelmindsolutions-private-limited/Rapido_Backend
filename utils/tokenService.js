@@ -33,6 +33,32 @@ class TokenService {
       expiresIn: process.env.JWT_EXPIRE || '30d'
     };
   }
+
+  static getRiderToken(rider) {
+    const token = jwt.sign({
+      id: rider._id,
+      phoneNumber: rider.phoneNumber,
+      role: 'rider',
+      accountType: 'rider'
+    }, process.env.JWT_SECRET, {
+      expiresIn: process.env.JWT_EXPIRE || '30d'
+    });
+
+    return {
+      token,
+      expiresIn: process.env.JWT_EXPIRE || '30d'
+    };
+  }
+
+  static generateRiderRegistrationToken(phoneNumber) {
+    return jwt.sign({
+      phoneNumber,
+      role: 'rider',
+      accountType: 'rider_registration'
+    }, process.env.JWT_SECRET, {
+      expiresIn: '10m'
+    });
+  }
 }
 
 export default TokenService;

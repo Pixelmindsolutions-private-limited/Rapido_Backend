@@ -6,7 +6,7 @@ import { calculateDistance } from '../utils/fareCalculator.js';
 // ==================== RIDER PROFILE ====================
 export const getMyProfile = async (req, res) => {
   try {
-    const rider = await Rider.findOne({ userId: req.user.id })
+    const rider = await Rider.findById(req.rider._id)
       .populate('userId', 'name email phoneNumber')
       .select('-__v');
     if (!rider) {
@@ -38,7 +38,7 @@ export const updateMyProfile = async (req, res) => {
     });
 
     const rider = await Rider.findOneAndUpdate(
-      { userId: req.user.id },
+      { _id: req.rider._id },
       { $set: updates },
       { new: true }
     );
@@ -65,7 +65,7 @@ export const updateMyProfile = async (req, res) => {
 export const setOnlineStatus = async (req, res) => {
   try {
     const { isOnline } = req.body;
-    const rider = await Rider.findOne({ userId: req.user.id });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -98,7 +98,6 @@ export const setOnlineStatus = async (req, res) => {
 // ==================== RIDER LOCATION ====================
 export const updateRiderLocation = async (req, res) => {
   try {
-    const userId = req.user.id;
     const { latitude, longitude, address } = req.body;
 
     if (latitude === undefined || longitude === undefined) {
@@ -122,7 +121,7 @@ export const updateRiderLocation = async (req, res) => {
       });
     }
 
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     
     if (!rider) {
       return res.status(404).json({
@@ -199,7 +198,7 @@ export const getRiderById = async (req, res) => {
     // ✅ Find rider by ID
     const rider = await Rider.findById(riderId)
       .populate('userId', 'name phoneNumber email')
-      .select('fullName dateOfBirth gender address aadhaar pan drivingLicense vehicle bank verificationStatus isApproved isOnline currentLocation rating totalRides totalEarnings createdAt');
+      .select('name email phoneNumber role fullName dateOfBirth gender address aadhaar pan drivingLicense vehicle bank verificationStatus isApproved isOnline currentLocation rating totalRides totalEarnings createdAt');
 
     if (!rider) {
       return res.status(404).json({
@@ -237,10 +236,7 @@ const generateRideOTP = 1234;
 // ✅ Get new ride notifications for active rider
 export const getNewRideNotifications = async (req, res) => {
   try {
-    const userId = req.user.id;
-
-    // ✅ Get rider details
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -355,9 +351,8 @@ export const getNewRideNotifications = async (req, res) => {
 export const acceptRide = async (req, res) => {
   try {
     const { rideId } = req.params;
-    const userId = req.user.id;
 
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -425,7 +420,7 @@ export const acceptRide = async (req, res) => {
       riderDetails: {
         id: rider._id,
         name: rider.fullName,
-        phone: rider.userId?.phoneNumber,
+        phone: rider.phoneNumber || rider.userId?.phoneNumber,
         vehicle: rider.vehicle,
         rating: rider.rating
       },
@@ -551,9 +546,7 @@ export const acceptRide = async (req, res) => {
 export const rejectRide = async (req, res) => {
   try {
     const { rideId } = req.params;
-    const userId = req.user.id;
-
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -641,9 +634,7 @@ export const rejectRide = async (req, res) => {
 export const getRideDetails = async (req, res) => {
   try {
     const { rideId } = req.params;
-    const userId = req.user.id;
-
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -700,7 +691,6 @@ export const verifyOTPAndStartRide = async (req, res) => {
   try {
     const { rideId } = req.params;
     const { otp } = req.body;
-    const userId = req.user.id;
 
     if (!otp) {
       return res.status(400).json({
@@ -709,7 +699,7 @@ export const verifyOTPAndStartRide = async (req, res) => {
       });
     }
 
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -797,9 +787,7 @@ export const verifyOTPAndStartRide = async (req, res) => {
 export const completeRide = async (req, res) => {
   try {
     const { rideId } = req.params;
-    const userId = req.user.id;
-
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -861,10 +849,9 @@ export const completeRide = async (req, res) => {
 // ✅ Get rider ride history
 export const getRiderRides = async (req, res) => {
   try {
-    const userId = req.user.id;
     const { status, limit = 20, page = 1 } = req.query;
 
-    const rider = await Rider.findOne({ userId });
+    const rider = req.rider;
     if (!rider) {
       return res.status(404).json({
         success: false,
@@ -907,9 +894,7 @@ export const getRiderRides = async (req, res) => {
 
 export const getRiderDashboardStats = async (req, res) => {
   try {
-    const rider = await Rider.findOne({
-      userId: req.user.id
-    }).select(
+    const rider = await Rider.findById(req.rider._id).select(
       'fullName totalRides totalEarnings isOnline onlineSince workSessions'
     );
 

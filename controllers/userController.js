@@ -653,7 +653,7 @@ export const getRideStatus = async (req, res) => {
         riderDetails = {
           id: rider._id,
           name: rider.fullName,
-          phone: rider.userId?.phoneNumber,
+          phone: rider.phoneNumber || rider.userId?.phoneNumber,
           vehicle: rider.vehicle,
           rating: rider.rating,
           otp: rider.rideOTP

@@ -1,5 +1,6 @@
 import TokenService from '../utils/tokenService.js';
 import User from '../models/User.js';
+import Rider from '../models/Rider.js';
 import Admin from '../models/Admin.js';
 
 // Response helpers inside middleware
@@ -33,17 +34,27 @@ export const authenticate = async (req, res, next) => {
       return tokenExpired(res);
     }
 
-    const user = await User.findById(decoded.id).select('-otp');
-    
-    if (!user) {
-      return error(res, 401, 'User not found.');
-    }
-    
-    if (!user.isActive) {
-      return error(res, 403, 'Account deactivated.');
+    if (decoded.accountType === 'rider') {
+      const rider = await Rider.findById(decoded.id).select('-otp');
+      if (!rider || decoded.role !== 'rider' || (rider.role && rider.role !== 'rider')) {
+        return error(res, 401, 'Rider not found.');
+      }
+      if (rider.isActive === false) {
+        return error(res, 403, 'Account deactivated.');
+      }
+      req.rider = rider;
+      req.user = rider;
+    } else {
+      const user = await User.findById(decoded.id).select('-otp');
+      if (!user) {
+        return error(res, 401, 'User not found.');
+      }
+      if (!user.isActive) {
+        return error(res, 403, 'Account deactivated.');
+      }
+      req.user = user;
     }
 
-    req.user = user;
     next();
   } catch (err) {
     return error(res, 401, 'Authentication failed.', err.message);

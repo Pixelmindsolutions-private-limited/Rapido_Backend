@@ -1,6 +1,5 @@
 import './config/env.js'; 
-
-import dns from 'dns';
+import dns from 'node:dns';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -9,18 +8,17 @@ import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { createServer } from 'http';  // ✅ Required for Socket.IO
-import { Server as SocketServer } from 'socket.io';  // ✅ Socket.IO import
+import { Server as SocketServer } from 'socket.io';  
 import connectDB from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import riderRoutes from './routes/riderRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
 
-// DNS settings
+dotenv.config();
+
 dns.setDefaultResultOrder('ipv4first');
 dns.setServers(['8.8.8.8', '8.8.4.4', '1.1.1.1']);
-
-dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 6033;

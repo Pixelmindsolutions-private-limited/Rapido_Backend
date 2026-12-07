@@ -1,8 +1,10 @@
 import User from '../models/User.js';
 import Rider from '../models/Rider.js';
+import RiderRegistrationOtp from '../models/RiderRegistrationOtp.js';
 import Admin from '../models/Admin.js';
 import OTPService from '../utils/otpService.js';
 import TokenService from '../utils/tokenService.js';
+import { authenticateRiderRegistration } from '../middleware/authenticateRiderRegistration.js';
 import { body, validationResult } from 'express-validator';
 
 const validate = (req, res, next) => {
@@ -201,12 +203,63 @@ export const sendOTP = [
     .trim()
     .notEmpty().withMessage('Phone number is required')
     .matches(/^\+?[1-9]\d{9,14}$/).withMessage('Invalid phone number format'),
+  body('type')
+    .optional()
+    .isIn(['user', 'rider']).withMessage('Type must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber } = req.body;
+      const { phoneNumber, type } = req.body;
+
+      if (type === 'rider') {
+        const [existingRider, existingUser] = await Promise.all([
+          Rider.findOne({ phoneNumber }),
+          User.findOne({ phoneNumber })
+        ]);
+        if (existingRider) {
+          return res.status(400).json({
+            success: false,
+            message: 'A rider account already exists for this phone number'
+          });
+        }
+        if (existingUser) {
+          return res.status(409).json({
+            success: false,
+            message: 'This phone number already belongs to a user account'
+          });
+        }
+
+        const otp = OTPService.generate();
+        await RiderRegistrationOtp.findOneAndUpdate(
+          { phoneNumber },
+          { otp: { code: otp, expiresAt: OTPService.expiryDate() } },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+        await OTPService.send(phoneNumber, otp, 'registration');
+
+        return res.status(200).json({
+          success: true,
+          message: 'OTP sent successfully.',
+          data: {
+            phoneNumber,
+            role: 'rider',
+            isNewUser: true,
+            otp
+          }
+        });
+      }
 
       let user = await User.findOne({ phoneNumber });
+
+      const existingRider = await Rider.findOne({ phoneNumber });
+      if (existingRider && (
+        !user || existingRider.userId?.toString() !== user._id.toString()
+      )) {
+        return res.status(409).json({
+          success: false,
+          message: 'This phone number already belongs to a rider account'
+        });
+      }
       
       if (!user) {
         user = new User({
@@ -249,10 +302,38 @@ export const verifyOTP = [
     .notEmpty().withMessage('OTP is required')
     .isLength({ min: 4, max: 6 }).withMessage('OTP must be 4-6 digits')
     .isNumeric().withMessage('OTP must be numeric'),
+  body('type')
+    .optional()
+    .isIn(['user', 'rider']).withMessage('Type must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber, otp } = req.body;
+      const { phoneNumber, otp, type } = req.body;
+
+      if (type === 'rider') {
+        const challenge = await RiderRegistrationOtp.findOne({ phoneNumber });
+        const result = OTPService.validate(challenge?.otp, otp);
+        if (!result.valid) {
+          return res.status(400).json({
+            success: false,
+            message: result.message
+          });
+        }
+
+        const tempToken = TokenService.generateRiderRegistrationToken(phoneNumber);
+        await challenge.deleteOne();
+
+        return res.status(200).json({
+          success: true,
+          message: 'Phone verified!',
+          data: {
+            tempToken,
+            phoneNumber,
+            role: 'rider',
+            isProfileComplete: false
+          }
+        });
+      }
 
       const user = await User.findOne({ phoneNumber });
       if (!user) {
@@ -308,10 +389,37 @@ export const resendOTP = [
     .trim()
     .notEmpty().withMessage('Phone number is required')
     .matches(/^\+?[1-9]\d{9,14}$/).withMessage('Invalid phone number format'),
+  body('type')
+    .optional()
+    .isIn(['user', 'rider']).withMessage('Type must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber, context = 'registration' } = req.body;
+      const { phoneNumber, context = 'registration', type } = req.body;
+
+      if (type === 'rider') {
+        const challenge = await RiderRegistrationOtp.findOne({ phoneNumber });
+        if (!challenge) {
+          return res.status(404).json({
+            success: false,
+            message: 'Rider registration OTP not found'
+          });
+        }
+
+        const otp = OTPService.generate();
+        challenge.otp = {
+          code: otp,
+          expiresAt: OTPService.expiryDate()
+        };
+        await challenge.save();
+        await OTPService.send(phoneNumber, otp, context);
+
+        return res.status(200).json({
+          success: true,
+          message: 'OTP resent.',
+          data: { phoneNumber, otp, role: 'rider' }
+        });
+      }
 
       const user = await User.findOne({ phoneNumber });
       if (!user) {
@@ -455,6 +563,7 @@ export const registerRider = [
     .isInt({ min: 2000, max: new Date().getFullYear() + 1 })
     .withMessage('Invalid vehicle year'),
   validate,
+  authenticateRiderRegistration,
   async (req, res) => {
     try {
       const {
@@ -468,35 +577,24 @@ export const registerRider = [
         address
       } = req.body;
 
-      // ✅ Find or create user (role is always 'user')
-      let user = await User.findOne({ phoneNumber });
-      
-      if (!user) {
-        user = new User({
-          phoneNumber,
-          role: 'user',  // ✅ Always 'user' - never 'rider'
-          name: name,
-          email: email,
-          isPhoneVerified: true,
-          isProfileComplete: true
-        });
-        await user.save();
-      } else {
-        // ✅ Update existing user
-        user.name = name;
-        user.email = email;
-        user.isPhoneVerified = true;
-        user.isProfileComplete = true;
-        // ✅ DO NOT change role - keep as 'user'
-        await user.save();
-      }
+      const [existingRider, existingUser] = await Promise.all([
+        Rider.findOne({ phoneNumber }),
+        User.findOne({ phoneNumber })
+      ]);
+      const legacyRider = existingUser
+        ? await Rider.findOne({ userId: existingUser._id })
+        : null;
 
-      // ✅ Check if user already has a rider profile
-      const existingRider = await Rider.findOne({ userId: user._id });
-      if (existingRider) {
+      if (existingRider || legacyRider) {
         return res.status(400).json({
           success: false,
-          message: 'User already has a rider profile'
+          message: 'A rider account already exists for this phone number'
+        });
+      }
+      if (existingUser) {
+        return res.status(409).json({
+          success: false,
+          message: 'This phone number already belongs to a user account'
         });
       }
 
@@ -534,7 +632,7 @@ export const registerRider = [
       }
 
       if (email) {
-        const emailExists = await User.findOne({ email, _id: { $ne: user._id } });
+        const emailExists = await Rider.findOne({ email });
         if (emailExists) {
           return res.status(400).json({
             success: false,
@@ -543,9 +641,14 @@ export const registerRider = [
         }
       }
 
-      // ✅ Create rider profile (separate collection)
+      // Rider-only registrations use Rider as their account and profile.
       const rider = new Rider({
-        userId: user._id,
+        phoneNumber,
+        name,
+        email,
+        role: 'rider',
+        isPhoneVerified: true,
+        isProfileComplete: true,
         fullName,
         dateOfBirth,
         gender,
@@ -568,21 +671,25 @@ export const registerRider = [
 
       await rider.save();
 
-      // ✅ Generate token
-      const token = TokenService.getToken(user);
+      const token = TokenService.getRiderToken(rider);
 
       return res.status(201).json({
         success: true,
         message: 'Rider registration successful!',
         data: {
           user: {
-            id: user._id,
-            name: user.name,
-            phoneNumber: user.phoneNumber,
-            role: user.role  // ✅ Always 'user'
+            id: rider._id,
+            name: rider.name,
+            email: rider.email,
+            phoneNumber: rider.phoneNumber,
+            role: rider.role
           },
           rider: {
             id: rider._id,
+            name: rider.name,
+            email: rider.email,
+            phoneNumber: rider.phoneNumber,
+            role: rider.role,
             verificationStatus: rider.verificationStatus
           }
         },
@@ -601,24 +708,86 @@ export const registerRider = [
 ];
 
 // ==================== LOGIN - SEND OTP ====================
+const resolveLoginAccount = async (phoneNumber, requestedRole) => {
+  if (requestedRole === 'user') {
+    const user = await User.findOne({ phoneNumber, isProfileComplete: true });
+    if (!user) return null;
+
+    return {
+      role: 'user',
+      account: user,
+      rider: await Rider.findOne({ userId: user._id })
+    };
+  }
+
+  if (requestedRole === 'rider') {
+    const rider = await Rider.findOne({
+      phoneNumber,
+      isProfileComplete: true
+    }).select('+otp');
+    if (rider) {
+      return { role: 'rider', account: rider, rider };
+    }
+
+    const user = await User.findOne({ phoneNumber, isProfileComplete: true });
+    if (!user) return null;
+
+    const legacyRider = await Rider.findOne({ userId: user._id });
+    return legacyRider
+      ? { role: 'rider', account: user, rider: legacyRider }
+      : null;
+  }
+
+  const [user, rider] = await Promise.all([
+    User.findOne({ phoneNumber, isProfileComplete: true }),
+    Rider.findOne({ phoneNumber, isProfileComplete: true }).select('+otp')
+  ]);
+
+  if (user && rider && rider.userId?.toString() !== user._id.toString()) {
+    return { ambiguous: true };
+  }
+  if (rider && !user) {
+    return { role: 'rider', account: rider, rider };
+  }
+  if (user) {
+    return {
+      role: 'user',
+      account: user,
+      rider: await Rider.findOne({ userId: user._id })
+    };
+  }
+  return null;
+};
+
 export const loginSendOTP = [
   body('phoneNumber')
     .trim()
     .notEmpty().withMessage('Phone number is required')
     .matches(/^\+?[1-9]\d{9,14}$/).withMessage('Invalid phone number format'),
+  body('role')
+    .optional()
+    .isIn(['user', 'rider']).withMessage('Role must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber } = req.body;
+      const { phoneNumber, role } = req.body;
+      const loginAccount = await resolveLoginAccount(phoneNumber, role);
 
-      const user = await User.findOne({ phoneNumber, isProfileComplete: true });
-      if (!user) {
-        return res.status(404).json({
+      if (loginAccount?.ambiguous) {
+        return res.status(400).json({
           success: false,
-          message: 'Account not found. Please register first.'
+          message: 'Role is required because a user and rider account share this phone number'
         });
       }
-      if (!user.isActive) {
+      if (!loginAccount) {
+        return res.status(404).json({
+          success: false,
+          message: role === 'rider'
+            ? 'Rider account not found. Please register first.'
+            : 'Account not found. Please register first.'
+        });
+      }
+      if (!loginAccount.account.isActive) {
         return res.status(403).json({
           success: false,
           message: 'Account deactivated.'
@@ -626,8 +795,11 @@ export const loginSendOTP = [
       }
 
       const otp = OTPService.generate();
-      user.otp = { code: otp, expiresAt: OTPService.expiryDate() };
-      await user.save();
+      loginAccount.account.otp = {
+        code: otp,
+        expiresAt: OTPService.expiryDate()
+      };
+      await loginAccount.account.save();
 
       await OTPService.send(phoneNumber, otp, 'login');
 
@@ -636,7 +808,7 @@ export const loginSendOTP = [
         message: 'OTP sent for login.',
         data: {
           phoneNumber,
-          role: user.role,
+          role: loginAccount.role,
           otp: otp
         }
       });
@@ -739,20 +911,36 @@ export const loginVerifyOTP = [
     .notEmpty().withMessage('OTP is required')
     .isLength({ min: 6, max: 6 }).withMessage('OTP must be 6 digits')
     .isNumeric().withMessage('OTP must be numeric'),
+  body('role')
+    .optional()
+    .isIn(['user', 'rider']).withMessage('Role must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber, otp } = req.body;
+      const { phoneNumber, otp, role } = req.body;
+      const loginAccount = await resolveLoginAccount(phoneNumber, role);
 
-      const user = await User.findOne({ phoneNumber });
-      if (!user) {
+      if (loginAccount?.ambiguous) {
+        return res.status(400).json({
+          success: false,
+          message: 'Role is required because a user and rider account share this phone number'
+        });
+      }
+      if (!loginAccount) {
         return res.status(404).json({
           success: false,
-          message: 'User not found'
+          message: role === 'rider' ? 'Rider account not found' : 'Account not found'
         });
       }
 
-      const result = OTPService.validate(user.otp, otp);
+      if (!loginAccount.account.isActive) {
+        return res.status(403).json({
+          success: false,
+          message: 'Account deactivated.'
+        });
+      }
+
+      const result = OTPService.validate(loginAccount.account.otp, otp);
       if (!result.valid) {
         return res.status(400).json({
           success: false,
@@ -760,24 +948,41 @@ export const loginVerifyOTP = [
         });
       }
 
-      user.otp = undefined;
-      await user.save();
+      loginAccount.account.otp = undefined;
+      await loginAccount.account.save();
 
-      let extraData = {};
+      if (loginAccount.role === 'rider') {
+        const rider = loginAccount.rider;
+        const token = TokenService.getRiderToken(rider);
 
-      // ✅ ALWAYS check Rider collection directly
-      const rider = await Rider.findOne({ userId: user._id });
-      if (rider) {
-        extraData = {
-          rider: {
-            id: rider._id,
-            verificationStatus: rider.verificationStatus,
-            isApproved: rider.isApproved,
-            isOnline: rider.isOnline
-          }
-        };
+        return res.status(200).json({
+          success: true,
+          message: 'Login successful!',
+          data: {
+            user: {
+              id: rider._id,
+              name: rider.name || rider.fullName || loginAccount.account.name,
+              email: rider.email || loginAccount.account.email,
+              phoneNumber: rider.phoneNumber || loginAccount.account.phoneNumber,
+              role: 'rider'
+            },
+            rider: {
+              id: rider._id,
+              name: rider.name || rider.fullName || loginAccount.account.name,
+              email: rider.email || loginAccount.account.email,
+              phoneNumber: rider.phoneNumber || loginAccount.account.phoneNumber,
+              role: 'rider',
+              verificationStatus: rider.verificationStatus,
+              isApproved: rider.isApproved,
+              isOnline: rider.isOnline
+            }
+          },
+          token: token.token,
+          expiresIn: token.expiresIn
+        });
       }
 
+      const user = loginAccount.account;
       const token = TokenService.getToken(user);
 
       return res.status(200).json({
@@ -791,7 +996,14 @@ export const loginVerifyOTP = [
             phoneNumber: user.phoneNumber,
             role: user.role
           },
-          ...extraData
+          ...(loginAccount.rider && {
+            rider: {
+              id: loginAccount.rider._id,
+              verificationStatus: loginAccount.rider.verificationStatus,
+              isApproved: loginAccount.rider.isApproved,
+              isOnline: loginAccount.rider.isOnline
+            }
+          })
         },
         token: token.token,
         expiresIn: token.expiresIn
