@@ -40,6 +40,11 @@ router.get(
     riderController.getRiderRides
 );
 
-
+router.get(
+  '/dashboard/stats',
+  authenticate,
+  authenticateRider,
+  riderController.getRiderDashboardStats
+);
 
 export default router;

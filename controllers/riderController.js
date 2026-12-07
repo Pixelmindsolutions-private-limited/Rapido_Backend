@@ -903,3 +903,342 @@ export const getRiderRides = async (req, res) => {
     });
   }
 };
+
+
+export const getRiderDashboardStats = async (req, res) => {
+  try {
+    const rider = await Rider.findOne({
+      userId: req.user.id
+    }).select(
+      'fullName totalRides totalEarnings isOnline onlineSince workSessions'
+    );
+
+    if (!rider) {
+      return res.status(404).json({
+        success: false,
+        message: 'Rider profile not found'
+      });
+    }
+
+    const now = new Date();
+
+    // India timezone date
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(now).reduce((acc, p) => {
+      acc[p.type] = p.value;
+      return acc;
+    }, {});
+
+    const todayKey = `${parts.year}-${parts.month}-${parts.day}`;
+
+    const todayStart = new Date(`${todayKey}T00:00:00+05:30`);
+    const tomorrowStart = new Date(
+      todayStart.getTime() + 86400000
+    );
+
+    // Monday to Sunday week
+    const weekDay = new Date(
+      `${todayKey}T00:00:00Z`
+    ).getUTCDay();
+
+    const daysSinceMonday = (weekDay + 6) % 7;
+
+    const weekStart = new Date(
+      todayStart.getTime() - daysSinceMonday * 86400000
+    );
+
+    const nextWeekStart = new Date(
+      weekStart.getTime() + 7 * 86400000
+    );
+
+    // Fetch ride statistics
+    const [
+      todayRides,
+      weeklyRides,
+      allAssigned,
+      weeklyCompleted,
+      allTimeRideStats
+    ] = await Promise.all([
+
+      // Today's completed rides
+      Ride.find({
+        riderId: rider._id,
+        status: 'completed',
+        completedAt: {
+          $gte: todayStart,
+          $lt: tomorrowStart
+        }
+      }).select('fare startedAt completedAt'),
+
+      // Weekly rides
+      Ride.find({
+        riderId: rider._id,
+        completedAt: {
+          $gte: weekStart,
+          $lt: nextWeekStart
+        }
+      }).select('status fare completedAt'),
+
+      // Total assigned rides
+      Ride.countDocuments({
+        riderId: rider._id,
+        status: {
+          $in: ['accepted', 'started', 'completed', 'cancelled']
+        }
+      }),
+
+      // Weekly completed rides
+      Ride.countDocuments({
+        riderId: rider._id,
+        status: 'completed',
+        completedAt: {
+          $gte: weekStart,
+          $lt: nextWeekStart
+        }
+      }),
+
+      // All-time completed rides and earnings
+      Ride.aggregate([
+        {
+          $match: {
+            riderId: rider._id,
+            status: 'completed'
+          }
+        },
+        {
+          $group: {
+            _id: null,
+            totalRides: { $sum: 1 },
+            totalEarnings: {
+              $sum: { $ifNull: ['$fare', 0] }
+            }
+          }
+        }
+      ])
+    ]);
+
+    // Cancellation statistics
+    const [
+      cancelledRides,
+      totalCancelledRides,
+      weeklyAssignedRides
+    ] = await Promise.all([
+
+      Ride.countDocuments({
+        riderId: rider._id,
+        status: 'cancelled',
+        updatedAt: {
+          $gte: weekStart,
+          $lt: nextWeekStart
+        }
+      }),
+
+      Ride.countDocuments({
+        riderId: rider._id,
+        status: 'cancelled'
+      }),
+
+      Ride.countDocuments({
+        riderId: rider._id,
+        status: {
+          $in: ['accepted', 'started', 'completed', 'cancelled']
+        },
+        updatedAt: {
+          $gte: weekStart,
+          $lt: nextWeekStart
+        }
+      })
+    ]);
+
+    // Calculate today's working hours
+    let todaySeconds = 0;
+
+    for (const session of rider.workSessions || []) {
+      const start = new Date(session.startedAt);
+
+      const end = session.endedAt
+        ? new Date(session.endedAt)
+        : (rider.isOnline ? now : null);
+
+      if (
+        !end ||
+        end <= todayStart ||
+        start >= tomorrowStart
+      ) {
+        continue;
+      }
+
+      const overlapStart =
+        start > todayStart ? start : todayStart;
+
+      const overlapEnd =
+        end < tomorrowStart ? end : tomorrowStart;
+
+      todaySeconds += Math.max(
+        0,
+        Math.floor((overlapEnd - overlapStart) / 1000)
+      );
+    }
+
+    // Support existing online riders without session records
+    if (
+      rider.isOnline &&
+      rider.onlineSince &&
+      !(rider.workSessions || []).some(
+        session => !session.endedAt
+      )
+    ) {
+      const start = new Date(rider.onlineSince);
+
+      todaySeconds += Math.max(
+        0,
+        Math.floor(
+          (now - (start > todayStart ? start : todayStart)) / 1000
+        )
+      );
+    }
+
+    // 8-hour daily target
+    const targetSeconds = 8 * 60 * 60;
+
+    const targetPercentage = Math.min(
+      100,
+      Number(
+        ((todaySeconds / targetSeconds) * 100).toFixed(2)
+      )
+    );
+
+    // Today's earnings
+    const completedTodayEarnings = todayRides.reduce(
+      (sum, ride) => sum + (Number(ride.fare) || 0),
+      0
+    );
+
+    // Weekly earnings
+    const weeklyEarnings = weeklyRides
+      .filter(ride => ride.status === 'completed')
+      .reduce(
+        (sum, ride) => sum + (Number(ride.fare) || 0),
+        0
+      );
+
+    // Cancellation percentages
+    const cancellationRate = allAssigned > 0
+      ? Number(
+          ((totalCancelledRides / allAssigned) * 100).toFixed(2)
+        )
+      : 0;
+
+    const weeklyCancellationRate = weeklyAssignedRides > 0
+      ? Number(
+          ((cancelledRides / weeklyAssignedRides) * 100).toFixed(2)
+        )
+      : 0;
+
+    const totalStats = allTimeRideStats[0] || {
+      totalRides: 0,
+      totalEarnings: 0
+    };
+
+    return res.status(200).json({
+      success: true,
+      message: 'Rider dashboard statistics fetched successfully',
+
+      data: {
+        rider: {
+          id: rider._id,
+          name: rider.fullName
+        },
+
+        totalEarnings: Number(
+          totalStats.totalEarnings.toFixed(2)
+        ),
+
+        today: {
+          date: todayKey,
+          rides: todayRides.length,
+          earnings: Number(
+            completedTodayEarnings.toFixed(2)
+          ),
+
+          workingSeconds: todaySeconds,
+
+          workingHours: Number(
+            (todaySeconds / 3600).toFixed(2)
+          ),
+
+          targetHours: 8,
+          targetPercentage,
+
+          remainingSeconds: Math.max(
+            0,
+            targetSeconds - todaySeconds
+          ),
+
+          targetCompleted: todaySeconds >= targetSeconds
+        },
+
+        thisWeek: {
+          startDate: todayKeyForDate(weekStart),
+          completedRides: weeklyCompleted,
+
+          earnings: Number(
+            weeklyEarnings.toFixed(2)
+          ),
+
+          cancelledRides,
+          cancellationRate: weeklyCancellationRate
+        },
+
+        totalRides: totalStats.totalRides,
+
+        cancellation: {
+          rate: cancellationRate,
+          cancelledRides: totalCancelledRides,
+          assignedRides: allAssigned,
+
+          note: 'Includes all assigned cancelled rides.'
+        },
+
+        weeklyBonus: {
+          amount: 0,
+          configured: false,
+          note: 'Weekly bonus rules are not configured.'
+        },
+
+        currency: 'INR',
+        timezone: 'Asia/Kolkata'
+      }
+    });
+
+  } catch (err) {
+    console.error(
+      'Get rider dashboard stats error:',
+      err
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch rider dashboard statistics',
+
+      ...(process.env.NODE_ENV === 'development' && {
+        error: err.message
+      })
+    });
+  }
+};
+
+
+// India timezone date helper
+function todayKeyForDate(date) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(date);
+}
