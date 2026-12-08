@@ -72,13 +72,13 @@ if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
 }
 
-// Rate limiting
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 100,
-  message: { success: false, message: 'Too many requests, please try again later.' }
-});
-app.use('/api/', limiter);
+// // Rate limiting
+// const limiter = rateLimit({
+//   windowMs: 15 * 60 * 1000,
+//   max: 100,
+//   message: { success: false, message: 'Too many requests, please try again later.' }
+// });
+// app.use('/api/', limiter);
 
 // ==================== EXPRESS ROUTES ====================
 app.use('/api/auth', authRoutes);

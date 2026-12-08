@@ -1,6 +1,7 @@
 import Rider from '../models/Rider.js';
 import User from '../models/User.js';
 import Ride from '../models/Ride.js';
+import RideRequest from '../models/RideRequest.js';
 import { calculateDistance } from '../utils/fareCalculator.js';
 
 // ==================== RIDER PROFILE ====================
@@ -269,7 +270,7 @@ export const getNewRideNotifications = async (req, res) => {
     }
 
     // ✅ Get all searching rides (not expired, not rejected by this rider)
-    const rides = await Ride.find({
+    const rides = await RideRequest.find({
       status: 'searching',
       expiresAt: { $gt: new Date() },
       rejectedRiders: { $ne: rider._id }
@@ -374,44 +375,107 @@ export const acceptRide = async (req, res) => {
       });
     }
 
-    const ride = await Ride.findById(rideId);
-    if (!ride) {
+    const rideRequest = await RideRequest.findById(rideId);
+    if (!rideRequest) {
       return res.status(404).json({
         success: false,
-        message: 'Ride not found'
-      });      
-    }
-
-    if (ride.status !== 'searching') {
-      return res.status(400).json({
-        success: false,
-        message: `Ride is already ${ride.status}`
+        message: 'Ride request not found'
       });
     }
 
-    if (ride.expiresAt && new Date() > ride.expiresAt) {
-      ride.status = 'expired';
-      await ride.save();
+    if (rideRequest.status !== 'searching') {
+      return res.status(400).json({
+        success: false,
+        message: `Ride request is already ${rideRequest.status}`
+      });
+    }
+
+    const now = new Date();
+    if (rideRequest.expiresAt && now > rideRequest.expiresAt) {
+      rideRequest.status = 'expired';
+      await rideRequest.save();
       return res.status(400).json({
         success: false,
         message: 'Ride request has expired'
       });
     }
 
+    const user = await User.findById(rideRequest.userId).select('name phoneNumber');
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Ride requester not found'
+      });
+    }
+
     // ✅ Generate OTP
     const otp = generateRideOTP;
     const otpExpiry = new Date(Date.now() + 5 * 60 * 1000);
+    const acceptedAt = new Date();
+    const acceptedRequest = await RideRequest.findOneAndUpdate(
+      {
+        _id: rideRequest._id,
+        status: 'searching',
+        expiresAt: { $gt: acceptedAt },
+        rejectedRiders: { $ne: rider._id }
+      },
+      {
+        $set: {
+          status: 'accepted',
+          riderId: rider._id,
+          acceptedAt
+        }
+      },
+      { new: true }
+    );
 
-    ride.riderId = rider._id;
-    ride.status = 'accepted';
-    ride.acceptedAt = new Date();
-    ride.rideOTP = {
-      code: otp,
-      expiresAt: otpExpiry
-    };
-    await ride.save();
+    if (!acceptedRequest) {
+      const currentRequest = await RideRequest.findById(rideRequest._id);
+      if (currentRequest?.status === 'searching' && currentRequest.expiresAt <= new Date()) {
+        currentRequest.status = 'expired';
+        await currentRequest.save();
+      }
+      return res.status(400).json({
+        success: false,
+        message: currentRequest?.status === 'searching'
+          ? 'Ride request is no longer available to this rider'
+          : `Ride request is already ${currentRequest?.status || 'unavailable'}`
+      });
+    }
 
-    const user = await User.findById(ride.userId).select('name phoneNumber');
+    const ride = new Ride({
+      _id: acceptedRequest._id,
+      userId: acceptedRequest.userId,
+      riderId: rider._id,
+      pickup: acceptedRequest.pickup,
+      dropoff: acceptedRequest.dropoff,
+      distance: acceptedRequest.distance,
+      fare: acceptedRequest.fare,
+      vehicleType: acceptedRequest.vehicleType,
+      ladyCaptain: acceptedRequest.ladyCaptain,
+      status: 'accepted',
+      rejectedRiders: acceptedRequest.rejectedRiders,
+      requestedAt: acceptedRequest.requestedAt,
+      acceptedAt,
+      expiresAt: acceptedRequest.expiresAt,
+      rideOTP: {
+        code: otp,
+        expiresAt: otpExpiry
+      }
+    });
+
+    try {
+      await ride.save();
+    } catch (err) {
+      await RideRequest.updateOne(
+        { _id: acceptedRequest._id, status: 'accepted', riderId: rider._id },
+        {
+          $set: { status: 'searching', riderId: null },
+          $unset: { acceptedAt: 1 }
+        }
+      );
+      throw err;
+    }
 
     const io = req.app.get('io');
     io.to(`user_${ride.userId}`).emit('ride:accepted', {
@@ -554,26 +618,35 @@ export const rejectRide = async (req, res) => {
       });
     }
 
-    const ride = await Ride.findById(rideId);
-    if (!ride) {
+    const rideRequest = await RideRequest.findById(rideId);
+    if (!rideRequest) {
       return res.status(404).json({
         success: false,
-        message: 'Ride not found'
+        message: 'Ride request not found'
       });
     }
 
-    if (ride.status !== 'searching') {
+    if (rideRequest.status !== 'searching') {
       return res.status(400).json({
         success: false,
-        message: 'Ride is no longer available'
+        message: 'Ride request is no longer available'
+      });
+    }
+
+    if (rideRequest.expiresAt && rideRequest.expiresAt <= new Date()) {
+      rideRequest.status = 'expired';
+      await rideRequest.save();
+      return res.status(400).json({
+        success: false,
+        message: 'Ride request has expired'
       });
     }
 
     // Track rejected riders
-    if (!ride.rejectedRiders) ride.rejectedRiders = [];
-    if (!ride.rejectedRiders.includes(rider._id)) {
-      ride.rejectedRiders.push(rider._id);
-      await ride.save();
+    if (!rideRequest.rejectedRiders) rideRequest.rejectedRiders = [];
+    if (!rideRequest.rejectedRiders.some(id => id.toString() === rider._id.toString())) {
+      rideRequest.rejectedRiders.push(rider._id);
+      await rideRequest.save();
     }
 
     // ✅ FIX: Use $geoWithin instead of $near
@@ -583,7 +656,7 @@ export const rejectRide = async (req, res) => {
       'currentLocation.coordinates': {
         $geoWithin: {
           $centerSphere: [
-            [ride.pickup.longitude, ride.pickup.latitude],
+            [rideRequest.pickup.longitude, rideRequest.pickup.latitude],
             // Convert 5km to radians (5km / 6378.1km)
             5 / 6378.1
           ]
@@ -591,11 +664,11 @@ export const rejectRide = async (req, res) => {
       }
     });
 
-    const rejectedCount = ride.rejectedRiders.length;
+    const rejectedCount = rideRequest.rejectedRiders.length;
 
     const io = req.app.get('io');
-    io.to(`user_${ride.userId}`).emit('ride:rejected', {
-      rideId: ride._id,
+    io.to(`user_${rideRequest.userId}`).emit('ride:rejected', {
+      rideId: rideRequest._id,
       riderId: rider._id,
       rejectedCount: rejectedCount,
       totalRiders: nearbyCount,
@@ -603,10 +676,10 @@ export const rejectRide = async (req, res) => {
     });
 
     if (rejectedCount >= nearbyCount) {
-      ride.status = 'expired';
-      await ride.save();
-      io.to(`user_${ride.userId}`).emit('ride:expired', {
-        rideId: ride._id,
+      rideRequest.status = 'expired';
+      await rideRequest.save();
+      io.to(`user_${rideRequest.userId}`).emit('ride:expired', {
+        rideId: rideRequest._id,
         message: 'No riders accepted. Please try again.'
       });
     }

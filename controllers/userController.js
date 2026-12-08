@@ -1,6 +1,7 @@
 import User from '../models/User.js';
 import Rider from '../models/Rider.js';
 import Ride from '../models/Ride.js'; 
+import RideRequest from '../models/RideRequest.js';
 import { getRouteDistance, calculateFare } from '../utils/fareCalculator.js';
 // ==================== USER PROFILE ====================
 
@@ -506,16 +507,24 @@ export const requestRide = async (req, res) => {
     }
 
     // ✅ Check existing active ride
-    const existingRide = await Ride.findOne({
-      userId,
-      status: { $in: ['searching', 'accepted', 'started'] }
-    });
+    const [existingRide, existingRequest] = await Promise.all([
+      Ride.findOne({
+        userId,
+        status: { $in: ['searching', 'accepted', 'started'] }
+      }),
+      RideRequest.findOne({
+        userId,
+        status: 'searching',
+        expiresAt: { $gt: new Date() }
+      })
+    ]);
 
-    if (existingRide) {
+    if (existingRide || existingRequest) {
+      const activeRequest = existingRide || existingRequest;
       return res.status(400).json({
         success: false,
         message: 'You already have an active ride',
-        data: { rideId: existingRide._id, status: existingRide.status }
+        data: { rideId: activeRequest._id, status: activeRequest.status }
       });
     }
 
@@ -538,8 +547,9 @@ export const requestRide = async (req, res) => {
     };
     const storedVehicleType = storedTypeMap[vehicleType];
 
-    // ✅ Create ride
-    const ride = new Ride({
+    // Keep the request ID when creating the accepted ride so existing clients
+    // can continue using the same rideId throughout the request lifecycle.
+    const rideRequest = new RideRequest({
       userId,
       pickup,
       dropoff,
@@ -548,10 +558,10 @@ export const requestRide = async (req, res) => {
       vehicleType,
       ladyCaptain,
       status: 'searching',
-      expiresAt: new Date(Date.now() + 30 * 1000)
+      expiresAt: new Date(Date.now() + 100 * 1000)
     });
 
-    await ride.save();
+    await rideRequest.save();
 
     // ✅ Find nearby riders matching vehicle type
     const nearbyRiders = await Rider.find({
@@ -572,8 +582,8 @@ export const requestRide = async (req, res) => {
 
     // ✅ No riders available
     if (nearbyRiders.length === 0) {
-      ride.status = 'expired';
-      await ride.save();
+      rideRequest.status = 'expired';
+      await rideRequest.save();
       return res.status(404).json({
         success: false,
         message: ladyCaptain 
@@ -586,7 +596,7 @@ export const requestRide = async (req, res) => {
     const io = req.app.get('io');
     nearbyRiders.forEach(r => {
       io.to(`rider_${r._id}`).emit('ride:new-request', {
-        rideId: ride._id,
+        rideId: rideRequest._id,
         userId: userId,
         pickup: pickup,
         dropoff: dropoff,
@@ -601,7 +611,7 @@ export const requestRide = async (req, res) => {
 
     // ✅ Notify user searching
     io.to(`user_${userId}`).emit('ride:searching', {
-      rideId: ride._id,
+      rideId: rideRequest._id,
       totalRiders: nearbyRiders.length,
       message: `Searching for ${vehicleType} riders... (0/${nearbyRiders.length})`
     });
@@ -610,7 +620,7 @@ export const requestRide = async (req, res) => {
       success: true,
       message: `Ride requested. Searching for ${vehicleType} riders...`,
       data: {
-        rideId: ride._id,
+        rideId: rideRequest._id,
         status: 'searching',
         vehicleType: vehicleType,
         totalRiders: nearbyRiders.length,
@@ -618,7 +628,7 @@ export const requestRide = async (req, res) => {
         duration: durationMinutes,
         fare: fare,
         polyline: polyline,
-        expiresIn: '30 seconds'
+        expiresIn: '100 seconds'
       }
     });
   } catch (err) {
@@ -637,17 +647,28 @@ export const getRideStatus = async (req, res) => {
     const { rideId } = req.params;
     const userId = req.user.id;
 
-    const ride = await Ride.findOne({ _id: rideId, userId });
-    if (!ride) {
+    const [ride, rideRequest] = await Promise.all([
+      Ride.findOne({ _id: rideId, userId }),
+      RideRequest.findOne({ _id: rideId, userId })
+    ]);
+    if (!ride && !rideRequest) {
       return res.status(404).json({
         success: false,
         message: 'Ride not found'
       });
     }
 
+    if (!ride && rideRequest.status === 'searching' && rideRequest.expiresAt <= new Date()) {
+      rideRequest.status = 'expired';
+      await rideRequest.save();
+    }
+
+    const statusRecord = ride || rideRequest;
+    const acceptedRiderId = ride?.riderId || rideRequest?.riderId;
+    const isAccepted = rideRequest?.status === 'accepted' || Boolean(ride?.riderId);
     let riderDetails = null;
-    if (ride.riderId) {
-      const rider = await Rider.findById(ride.riderId)
+    if (acceptedRiderId) {
+      const rider = await Rider.findById(acceptedRiderId)
         .populate('userId', 'name phoneNumber');
       if (rider) {
         riderDetails = {
@@ -656,7 +677,7 @@ export const getRideStatus = async (req, res) => {
           phone: rider.phoneNumber || rider.userId?.phoneNumber,
           vehicle: rider.vehicle,
           rating: rider.rating,
-          otp: rider.rideOTP
+          otp: ride?.rideOTP?.code ? ride.rideOTP : null
         };
       }
     }
@@ -664,17 +685,19 @@ export const getRideStatus = async (req, res) => {
     return res.status(200).json({
       success: true,
       data: {
-        rideId: ride._id,
-        status: ride.status,
-        otp: ride.rideOTP,
-        fare: ride.fare,
-        pickup: ride.pickup,
-        dropoff: ride.dropoff,
-        ladyCaptain: ride.ladyCaptain,
-        rejectedCount: ride.rejectedRiders?.length || 0,
+        rideId: statusRecord._id,
+        status: statusRecord.status,
+        requestStatus: rideRequest?.status || (isAccepted ? 'accepted' : statusRecord.status),
+        isAccepted,
+        otp: ride?.rideOTP?.code ? ride.rideOTP : null,
+        fare: statusRecord.fare,
+        pickup: statusRecord.pickup,
+        dropoff: statusRecord.dropoff,
+        ladyCaptain: statusRecord.ladyCaptain,
+        rejectedCount: statusRecord.rejectedRiders?.length || 0,
         rider: riderDetails,
-        createdAt: ride.createdAt,
-        acceptedAt: ride.acceptedAt
+        createdAt: statusRecord.createdAt,
+        acceptedAt: ride?.acceptedAt || rideRequest?.acceptedAt || null
       }
     });
   } catch (err) {
@@ -686,7 +709,50 @@ export const getRideStatus = async (req, res) => {
   }
 };
 
-// Cancel ride
+// Delete a pending ride request
+export const cancelRideRequest = async (req, res) => {
+  try {
+    const { requestId } = req.params;
+    const userId = req.user.id;
+
+    const deletedRequest = await RideRequest.findOneAndDelete({
+      _id: requestId,
+      userId,
+      status: { $in: ['searching', 'expired', 'cancelled'] }
+    });
+
+    if (deletedRequest) {
+      return res.status(200).json({
+        success: true,
+        message: 'Ride request cancelled and deleted successfully',
+        data: { rideRequestId: deletedRequest._id }
+      });
+    }
+
+    const rideRequest = await RideRequest.findOne({ _id: requestId, userId });
+    if (!rideRequest) {
+      return res.status(404).json({
+        success: false,
+        message: 'Ride request not found'
+      });
+    }
+
+    return res.status(409).json({
+      success: false,
+      message: rideRequest.status === 'accepted'
+        ? 'Ride has already been accepted. Use the ride cancellation endpoint.'
+        : `Ride request cannot be deleted while ${rideRequest.status}`
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to cancel ride request',
+      ...(process.env.NODE_ENV === 'development' && { error: err.message })
+    });
+  }
+};
+
+// Cancel an accepted ride
 export const cancelRide = async (req, res) => {
   try {
     const { rideId } = req.params;

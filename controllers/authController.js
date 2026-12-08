@@ -563,7 +563,6 @@ export const registerRider = [
     .isInt({ min: 2000, max: new Date().getFullYear() + 1 })
     .withMessage('Invalid vehicle year'),
   validate,
-  authenticateRiderRegistration,
   async (req, res) => {
     try {
       const {
@@ -708,83 +707,32 @@ export const registerRider = [
 ];
 
 // ==================== LOGIN - SEND OTP ====================
-const resolveLoginAccount = async (phoneNumber, requestedRole) => {
-  if (requestedRole === 'user') {
-    const user = await User.findOne({ phoneNumber, isProfileComplete: true });
-    if (!user) return null;
-
-    return {
-      role: 'user',
-      account: user,
-      rider: await Rider.findOne({ userId: user._id })
-    };
-  }
-
-  if (requestedRole === 'rider') {
-    const rider = await Rider.findOne({
-      phoneNumber,
-      isProfileComplete: true
-    }).select('+otp');
-    if (rider) {
-      return { role: 'rider', account: rider, rider };
-    }
-
-    const user = await User.findOne({ phoneNumber, isProfileComplete: true });
-    if (!user) return null;
-
-    const legacyRider = await Rider.findOne({ userId: user._id });
-    return legacyRider
-      ? { role: 'rider', account: user, rider: legacyRider }
-      : null;
-  }
-
-  const [user, rider] = await Promise.all([
-    User.findOne({ phoneNumber, isProfileComplete: true }),
-    Rider.findOne({ phoneNumber, isProfileComplete: true }).select('+otp')
-  ]);
-
-  if (user && rider && rider.userId?.toString() !== user._id.toString()) {
-    return { ambiguous: true };
-  }
-  if (rider && !user) {
-    return { role: 'rider', account: rider, rider };
-  }
-  if (user) {
-    return {
-      role: 'user',
-      account: user,
-      rider: await Rider.findOne({ userId: user._id })
-    };
-  }
-  return null;
-};
-
 export const loginSendOTP = [
   body('phoneNumber')
     .trim()
     .notEmpty().withMessage('Phone number is required')
     .matches(/^\+?[1-9]\d{9,14}$/).withMessage('Invalid phone number format'),
-  body('role')
-    .optional()
-    .isIn(['user', 'rider']).withMessage('Role must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber, role } = req.body;
-      const loginAccount = await resolveLoginAccount(phoneNumber, role);
+      const { phoneNumber } = req.body;
+      const rider = await Rider.findOne({
+        phoneNumber,
+        isProfileComplete: true
+      }).select('+otp');
+      const user = rider
+        ? null
+        : await User.findOne({ phoneNumber, isProfileComplete: true });
+      const loginAccount = rider
+        ? { role: 'rider', account: rider }
+        : user
+          ? { role: 'user', account: user }
+          : null;
 
-      if (loginAccount?.ambiguous) {
-        return res.status(400).json({
-          success: false,
-          message: 'Role is required because a user and rider account share this phone number'
-        });
-      }
       if (!loginAccount) {
         return res.status(404).json({
           success: false,
-          message: role === 'rider'
-            ? 'Rider account not found. Please register first.'
-            : 'Account not found. Please register first.'
+          message: 'Account not found. Please register first.'
         });
       }
       if (!loginAccount.account.isActive) {
@@ -911,25 +859,31 @@ export const loginVerifyOTP = [
     .notEmpty().withMessage('OTP is required')
     .isLength({ min: 6, max: 6 }).withMessage('OTP must be 6 digits')
     .isNumeric().withMessage('OTP must be numeric'),
-  body('role')
-    .optional()
-    .isIn(['user', 'rider']).withMessage('Role must be user or rider'),
   validate,
   async (req, res) => {
     try {
-      const { phoneNumber, otp, role } = req.body;
-      const loginAccount = await resolveLoginAccount(phoneNumber, role);
+      const { phoneNumber, otp } = req.body;
+      const rider = await Rider.findOne({
+        phoneNumber,
+        isProfileComplete: true
+      }).select('+otp');
+      const accountUser = rider
+        ? null
+        : await User.findOne({ phoneNumber, isProfileComplete: true });
+      const loginAccount = rider
+        ? { role: 'rider', account: rider, rider }
+        : accountUser
+          ? {
+              role: 'user',
+              account: accountUser,
+              rider: await Rider.findOne({ userId: accountUser._id })
+            }
+          : null;
 
-      if (loginAccount?.ambiguous) {
-        return res.status(400).json({
-          success: false,
-          message: 'Role is required because a user and rider account share this phone number'
-        });
-      }
       if (!loginAccount) {
         return res.status(404).json({
           success: false,
-          message: role === 'rider' ? 'Rider account not found' : 'Account not found'
+          message: 'Account not found'
         });
       }
 

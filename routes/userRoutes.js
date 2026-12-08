@@ -17,6 +17,7 @@ router.post('/ride/estimate', authenticate, authorize('user'), userController.ge
 
 // ==================== USER RIDES ====================
 router.post('/ride/request', authenticate, authorize('user'), userController.requestRide);
+router.delete('/ride/request/:requestId', authenticate, authorize('user'), userController.cancelRideRequest);
 router.get('/ride/status/:rideId', authenticate, authorize('user'), userController.getRideStatus);
 router.put('/ride/cancel/:rideId', authenticate, authorize('user'), userController.cancelRide);
 router.get('/ride/history', authenticate, authorize('user'), userController.getRideHistory);
