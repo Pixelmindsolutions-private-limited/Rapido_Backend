@@ -5,7 +5,6 @@ import * as riderController from '../controllers/riderController.js';
 
 const router = express.Router();
 
-
 // ==================== RIDER PROFILE ====================
 router.get('/profile', authenticate, authenticateRider, riderController.getMyProfile);
 router.put('/profile', authenticate, authenticateRider, riderController.updateMyProfile);
@@ -15,16 +14,12 @@ router.put('/online-status', authenticate, authenticateRider, riderController.se
 router.put('/location', authenticate, authenticateRider, riderController.updateRiderLocation);
 router.get('/location/:riderId', authenticate, riderController.getRiderLocation);
 
-// ==================== RIDER DETAILS ====================
-router.get('/:riderId', riderController.getRiderById);
+// ==================== RIDER NEW RIDES ====================
+router.get('/rides/new', authenticate, authenticateRider, riderController.getNewRideNotifications);
+router.get('/rides/last-5', authenticate, authenticateRider, riderController.getLast5Rides);
 
-router.get(
-    '/rides/new',
-    authenticate,
-    authenticateRider,
-    riderController.getNewRideNotifications
-);
-
+// ==================== RIDER FAQ ====================
+router.get('/faqs', authenticate, authenticateRider, riderController.getFaqsForRider);
 
 // ==================== RIDER RIDES ====================
 router.put('/ride/accept/:rideId', authenticate, authenticateRider, riderController.acceptRide);
@@ -32,19 +27,11 @@ router.put('/ride/reject/:rideId', authenticate, authenticateRider, riderControl
 router.put('/ride/verify-start/:rideId', authenticate, authenticateRider, riderController.verifyOTPAndStartRide);
 router.put('/ride/complete/:rideId', authenticate, authenticateRider, riderController.completeRide);
 router.get('/ride/details/:rideId', authenticate, authenticateRider, riderController.getRideDetails);
+router.get('/ride/history', authenticate, authenticateRider, riderController.getRiderRides);
+router.get('/dashboard/stats', authenticate, authenticateRider, riderController.getRiderDashboardStats);
 
-router.get(
-    '/ride/history',
-    authenticate,
-    authenticateRider,
-    riderController.getRiderRides
-);
-
-router.get(
-  '/dashboard/stats',
-  authenticate,
-  authenticateRider,
-  riderController.getRiderDashboardStats
-);
+// ==================== RIDER DETAILS ====================
+// ⚠️ MUST BE LAST — this param route matches any single segment
+router.get('/:riderId', riderController.getRiderById);
 
 export default router;

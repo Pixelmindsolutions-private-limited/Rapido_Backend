@@ -3,7 +3,7 @@ import User from '../models/User.js';
 import Rider from '../models/Rider.js';
 import Ride from '../models/Ride.js';
 import TokenService from '../utils/tokenService.js';
-
+import Faq from '../models/Faq.js';
 
 
 // ==================== ADMIN REGISTER ====================
@@ -575,6 +575,264 @@ export const getRideById = async (req, res) => {
       ...(process.env.NODE_ENV === 'development' && {
         error: err.message,
       }),
+    });
+  }
+};
+
+// ==================== ADMIN - FAQ MANAGEMENT ====================
+export const createFaq = async (req, res) => {
+  try {
+    const { name, faqs, isActive } = req.body;
+
+    if (!name) {
+      return res.status(400).json({
+        success: false,
+        message: 'FAQ name is required'
+      });
+    }
+
+    if (faqs && !Array.isArray(faqs)) {
+      return res.status(400).json({
+        success: false,
+        message: 'faqs must be an array of { question, answer }'
+      });
+    }
+
+    // Validate each FAQ item
+    if (Array.isArray(faqs)) {
+      for (let i = 0; i < faqs.length; i++) {
+        if (!faqs[i]?.question || !faqs[i]?.answer) {
+          return res.status(400).json({
+            success: false,
+            message: `faqs[${i}] must contain question and answer`
+          });
+        }
+      }
+    }
+
+    const existing = await Faq.findOne({ name: name.trim() });
+    if (existing) {
+      return res.status(400).json({
+        success: false,
+        message: 'An FAQ set with this name already exists'
+      });
+    }
+
+    const faq = await Faq.create({
+      name: name.trim(),
+      faqs: faqs || [],
+      isActive: isActive !== undefined ? isActive : true
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'FAQ created successfully',
+      data: { faq }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+      ...(process.env.NODE_ENV === 'development' && { error: err.stack })
+    });
+  }
+};
+
+export const getAllFaqs = async (req, res) => {
+  try {
+    const page = parseInt(req.query.page) || 1;
+    const limit = parseInt(req.query.limit) || 20;
+    const skip = (page - 1) * limit;
+
+    const filter = {};
+    if (req.query.name) {
+      filter.name = { $regex: req.query.name, $options: 'i' };
+    }
+    if (req.query.isActive !== undefined) {
+      filter.isActive = req.query.isActive === 'true';
+    }
+
+    const [faqs, total] = await Promise.all([
+      Faq.find(filter).skip(skip).limit(limit).sort({ createdAt: -1 }),
+      Faq.countDocuments(filter)
+    ]);
+
+    return res.status(200).json({
+      success: true,
+      message: 'FAQs fetched successfully',
+      data: {
+        faqs,
+        pagination: {
+          total,
+          page,
+          limit,
+          pages: Math.ceil(total / limit)
+        }
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+      ...(process.env.NODE_ENV === 'development' && { error: err.stack })
+    });
+  }
+};
+
+export const getFaqById = async (req, res) => {
+  try {
+    const faq = await Faq.findById(req.params.id);
+    if (!faq) {
+      return res.status(404).json({
+        success: false,
+        message: 'FAQ not found'
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'FAQ fetched successfully',
+      data: { faq }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+      ...(process.env.NODE_ENV === 'development' && { error: err.stack })
+    });
+  }
+};
+
+export const updateFaq = async (req, res) => {
+  try {
+    const { name, faqs, isActive } = req.body;
+
+    const update = {};
+    if (name !== undefined) {
+      if (!name.trim()) {
+        return res.status(400).json({
+          success: false,
+          message: 'FAQ name cannot be empty'
+        });
+      }
+      update.name = name.trim();
+    }
+
+    if (faqs !== undefined) {
+      if (!Array.isArray(faqs)) {
+        return res.status(400).json({
+          success: false,
+          message: 'faqs must be an array of { question, answer }'
+        });
+      }
+      for (let i = 0; i < faqs.length; i++) {
+        if (!faqs[i]?.question || !faqs[i]?.answer) {
+          return res.status(400).json({
+            success: false,
+            message: `faqs[${i}] must contain question and answer`
+          });
+        }
+      }
+      update.faqs = faqs;
+    }
+
+    if (isActive !== undefined) update.isActive = isActive;
+
+    // Prevent duplicate name when renaming
+    if (update.name) {
+      const dup = await Faq.findOne({
+        name: update.name,
+        _id: { $ne: req.params.id }
+      });
+      if (dup) {
+        return res.status(400).json({
+          success: false,
+          message: 'Another FAQ set with this name already exists'
+        });
+      }
+    }
+
+    const faq = await Faq.findByIdAndUpdate(
+      req.params.id,
+      { $set: update },
+      { new: true, runValidators: true }
+    );
+
+    if (!faq) {
+      return res.status(404).json({
+        success: false,
+        message: 'FAQ not found'
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'FAQ updated successfully',
+      data: { faq }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+      ...(process.env.NODE_ENV === 'development' && { error: err.stack })
+    });
+  }
+};
+
+export const deleteFaq = async (req, res) => {
+  try {
+    const faq = await Faq.findByIdAndDelete(req.params.id);
+    if (!faq) {
+      return res.status(404).json({
+        success: false,
+        message: 'FAQ not found'
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: 'FAQ deleted successfully',
+      data: { id: req.params.id }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+      ...(process.env.NODE_ENV === 'development' && { error: err.stack })
+    });
+  }
+};
+
+export const addFaqItem = async (req, res) => {
+  try {
+    const { question, answer } = req.body;
+
+    if (!question || !answer) {
+      return res.status(400).json({
+        success: false,
+        message: 'question and answer are required'
+      });
+    }
+
+    const faq = await Faq.findById(req.params.id);
+    if (!faq) {
+      return res.status(404).json({
+        success: false,
+        message: 'FAQ not found'
+      });
+    }
+
+    faq.faqs.push({ question, answer });
+    await faq.save();
+
+    return res.status(200).json({
+      success: true,
+      message: 'FAQ item added successfully',
+      data: { faq }
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      message: err.message,
+      ...(process.env.NODE_ENV === 'development' && { error: err.stack })
     });
   }
 };

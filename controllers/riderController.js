@@ -3,6 +3,7 @@ import User from '../models/User.js';
 import Ride from '../models/Ride.js';
 import RideRequest from '../models/RideRequest.js';
 import { calculateDistance } from '../utils/fareCalculator.js';
+import Faq from '../models/Faq.js';
 
 // ==================== RIDER PROFILE ====================
 export const getMyProfile = async (req, res) => {
@@ -343,6 +344,41 @@ export const getNewRideNotifications = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: 'Failed to get new ride notifications',
+      ...(process.env.NODE_ENV === 'development' && { error: err.message })
+    });
+  }
+};
+
+
+// ✅ Get last 5 rides for rider
+export const getLast5Rides = async (req, res) => {
+  try {
+    const rider = req.rider;
+    if (!rider) {
+      return res.status(404).json({
+        success: false,
+        message: 'Rider profile not found'
+      });
+    }
+
+    const rides = await Ride.find({ riderId: rider._id })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .populate('userId', 'name phoneNumber');
+
+    return res.status(200).json({
+      success: true,
+      message: 'Last 5 rides fetched successfully',
+      data: {
+        rides,
+        count: rides.length
+      }
+    });
+  } catch (err) {
+    console.error('Get last 5 rides error:', err);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch last 5 rides',
       ...(process.env.NODE_ENV === 'development' && { error: err.message })
     });
   }
@@ -1300,3 +1336,39 @@ function todayKeyForDate(date) {
     day: '2-digit'
   }).format(date);
 }
+
+// ==================== RIDER - FAQ ====================
+export const getFaqsForRider = async (req, res) => {
+  try {
+    // Optional: rider can request a specific FAQ set by name, otherwise return all active
+    const { name } = req.query;
+
+    const filter = { isActive: true };
+    if (name) filter.name = name.trim();
+
+    const faqs = await Faq.find(filter).sort({ createdAt: -1 });
+
+    if (name && faqs.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: `FAQ set '${name}' not found`
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'FAQs fetched successfully',
+      data: {
+        faqs,
+        count: faqs.length
+      }
+    });
+  } catch (err) {
+    console.error('Get FAQs error:', err);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to fetch FAQs',
+      ...(process.env.NODE_ENV === 'development' && { error: err.message })
+    });
+  }
+};
