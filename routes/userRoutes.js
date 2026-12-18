@@ -1,12 +1,13 @@
 import express from 'express';
 import { authenticate, authorize } from '../middleware/auth.js';
 import * as userController from '../controllers/userController.js';
+import { uploadProfileImage } from '../utils/profileImageUpload.js';
 
 const router = express.Router();
 
 // ==================== USER PROFILE ====================
 router.get('/profile', authenticate, authorize('user'), userController.getProfile);
-router.put('/profile', authenticate, authorize('user'), userController.updateProfile);
+router.put('/profile', authenticate, authorize('user'), uploadProfileImage, userController.updateProfile);
 
 // ==================== USER LOCATION ====================
 router.put('/location', authenticate, authorize('user'), userController.updateUserLocation);

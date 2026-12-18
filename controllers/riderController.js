@@ -4,6 +4,11 @@ import Ride from '../models/Ride.js';
 import RideRequest from '../models/RideRequest.js';
 import { calculateDistance } from '../utils/fareCalculator.js';
 import Faq from '../models/Faq.js';
+import {
+  cleanupUploadedProfileImage,
+  getProfileImageUrl,
+  removeStoredProfileImage
+} from '../utils/profileImageUpload.js';
 
 // ==================== RIDER PROFILE ====================
 export const getMyProfile = async (req, res) => {
@@ -32,12 +37,23 @@ export const getMyProfile = async (req, res) => {
 };
 
 export const updateMyProfile = async (req, res) => {
+  let profileImageUpdated = false;
   try {
-    const allowed = ['gender', 'address', 'bank', 'vehicle.color', 'vehicle.image'];
+    if (req.body.theme !== undefined && !['light', 'dark'].includes(req.body.theme)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Theme must be either light or dark'
+      });
+    }
+
+    const allowed = ['gender', 'address', 'bank', 'vehicle.color', 'vehicle.image', 'theme'];
     const updates = {};
     allowed.forEach(field => {
       if (req.body[field] !== undefined) updates[field] = req.body[field];
     });
+
+    const previousProfileImage = req.rider.profileImage;
+    if (req.file) updates.profileImage = getProfileImageUrl(req.file);
 
     const rider = await Rider.findOneAndUpdate(
       { _id: req.rider._id },
@@ -50,6 +66,16 @@ export const updateMyProfile = async (req, res) => {
         message: 'Rider profile not found'
       });
     }
+
+    profileImageUpdated = Boolean(req.file);
+    if (req.file && previousProfileImage && previousProfileImage !== rider.profileImage) {
+      try {
+        await removeStoredProfileImage(previousProfileImage);
+      } catch (cleanupError) {
+        console.error('Failed to remove the previous rider profile image:', cleanupError);
+      }
+    }
+
     return res.status(200).json({
       success: true,
       message: 'Profile updated',
@@ -61,6 +87,10 @@ export const updateMyProfile = async (req, res) => {
       message: err.message,
       ...(process.env.NODE_ENV === 'development' && { error: err.stack })
     });
+  } finally {
+    if (req.file && !profileImageUpdated) {
+      await cleanupUploadedProfileImage(req.file);
+    }
   }
 };
 

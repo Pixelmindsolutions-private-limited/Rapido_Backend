@@ -18,6 +18,15 @@ const userSchema = new mongoose.Schema(
       trim: true,
       lowercase: true
     },
+    theme: {
+      type: String,
+      enum: ['light', 'dark'],
+      default: 'light'
+    },
+    profileImage: {
+      type: String,
+      default: ''
+    },
     
     // ==================== VERIFICATION ====================
     isPhoneVerified: {

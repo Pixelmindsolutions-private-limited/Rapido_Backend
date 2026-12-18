@@ -3,6 +3,11 @@ import Rider from '../models/Rider.js';
 import Ride from '../models/Ride.js'; 
 import RideRequest from '../models/RideRequest.js';
 import { getRouteDistance, calculateFare } from '../utils/fareCalculator.js';
+import {
+  cleanupUploadedProfileImage,
+  getProfileImageUrl,
+  removeStoredProfileImage
+} from '../utils/profileImageUpload.js';
 // ==================== USER PROFILE ====================
 
 export const getProfile = async (req, res) => {
@@ -29,8 +34,16 @@ export const getProfile = async (req, res) => {
 };
 
 export const updateProfile = async (req, res) => {
+  let profileImageUpdated = false;
   try {
-    const { name, email } = req.body;
+    const { name, email, theme } = req.body;
+    if (theme !== undefined && !['light', 'dark'].includes(theme)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Theme must be either light or dark'
+      });
+    }
+
     const user = await User.findById(req.user.id);
     if (!user) {
       return res.status(404).json({
@@ -49,9 +62,21 @@ export const updateProfile = async (req, res) => {
       }
     }
 
+    const previousProfileImage = user.profileImage;
     if (name) user.name = name;
     if (email) user.email = email;
+    if (theme !== undefined) user.theme = theme;
+    if (req.file) user.profileImage = getProfileImageUrl(req.file);
     await user.save();
+    profileImageUpdated = Boolean(req.file);
+
+    if (req.file && previousProfileImage && previousProfileImage !== user.profileImage) {
+      try {
+        await removeStoredProfileImage(previousProfileImage);
+      } catch (cleanupError) {
+        console.error('Failed to remove the previous user profile image:', cleanupError);
+      }
+    }
 
     return res.status(200).json({
       success: true,
@@ -62,7 +87,9 @@ export const updateProfile = async (req, res) => {
           name: user.name,
           email: user.email,
           phoneNumber: user.phoneNumber,
-          role: user.role
+          role: user.role,
+          theme: user.theme,
+          profileImage: user.profileImage
         }
       }
     });
@@ -72,6 +99,10 @@ export const updateProfile = async (req, res) => {
       message: err.message,
       ...(process.env.NODE_ENV === 'development' && { error: err.stack })
     });
+  } finally {
+    if (req.file && !profileImageUpdated) {
+      await cleanupUploadedProfileImage(req.file);
+    }
   }
 };
 

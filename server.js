@@ -14,6 +14,7 @@ import authRoutes from './routes/authRoutes.js';
 import userRoutes from './routes/userRoutes.js';
 import riderRoutes from './routes/riderRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
+import { PROFILE_IMAGE_UPLOAD_DIR } from './utils/profileImageUpload.js';
 
 dotenv.config();
 
@@ -67,6 +68,10 @@ app.use(helmet());
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+app.use('/uploads/profile-images', express.static(PROFILE_IMAGE_UPLOAD_DIR, {
+  dotfiles: 'deny',
+  index: false
+}));
 
 if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));

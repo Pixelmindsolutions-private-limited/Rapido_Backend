@@ -141,7 +141,9 @@ Response: { "token": "...", "admin": {...} }
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/users/profile` | Get own profile |
-| PUT | `/users/profile` | Update name/email |
+| PUT | `/users/profile` | Update name/email/theme and upload `profileImage` |
+
+Send the profile update as `multipart/form-data`. The optional `profileImage` field accepts JPEG, PNG, or WebP files up to 5 MB; `theme`, when provided, must be `light` or `dark`. The returned `profileImage` URL is served by the API.
 
 ---
 
@@ -150,8 +152,10 @@ Response: { "token": "...", "admin": {...} }
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/riders/profile` | Get own rider profile |
-| PUT | `/riders/profile` | Update address, bank, vehicle color |
+| PUT | `/riders/profile` | Update address, bank, vehicle color/theme and upload `profileImage` |
 | PATCH | `/riders/status` | Set online/offline `{ "isOnline": true }` |
+
+Send the profile update as `multipart/form-data`. The optional `profileImage` field accepts JPEG, PNG, or WebP files up to 5 MB; `theme`, when provided, must be `light` or `dark`. The returned `profileImage` URL is served by the API.
 
 ---
 

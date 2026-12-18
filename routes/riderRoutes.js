@@ -2,12 +2,13 @@ import express from 'express';
 import { authenticate } from '../middleware/auth.js';
 import { authenticateRider } from '../middleware/authenticateRider.js';
 import * as riderController from '../controllers/riderController.js';
+import { uploadProfileImage } from '../utils/profileImageUpload.js';
 
 const router = express.Router();
 
 // ==================== RIDER PROFILE ====================
 router.get('/profile', authenticate, authenticateRider, riderController.getMyProfile);
-router.put('/profile', authenticate, authenticateRider, riderController.updateMyProfile);
+router.put('/profile', authenticate, authenticateRider, uploadProfileImage, riderController.updateMyProfile);
 router.put('/online-status', authenticate, authenticateRider, riderController.setOnlineStatus);
 
 // ==================== RIDER LOCATION ====================
